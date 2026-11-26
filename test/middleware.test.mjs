@@ -90,6 +90,24 @@ const resumeContext = {
   provider: { id: "resume-relay", model: "responses-model" },
 }
 
+test("repairs long histories without copying nested content or mutating the request", () => {
+  const content = Object.freeze([{ type: "input_text", text: "synthetic tool output ".repeat(512) }])
+  const first = Object.freeze({ type: "message", role: "user", content })
+  const withId = Object.freeze({ ...first, id: "msg_old" })
+  const metadata = Object.freeze({ session_id: "session-a", thread_id: "thread-a" })
+  const input = Object.freeze([first, ...Array(500).fill(withId), first])
+  const body = Object.freeze({ client_metadata: metadata, previous_response_id: "resp_previous", input })
+
+  const repaired = onProvider(body, resumeContext)
+  assert.deepEqual(repaired.input, Array(502).fill(first))
+  assert.equal(repaired.input[0], first)
+  assert.equal(repaired.input[1].content, content)
+  assert.equal(repaired.previous_response_id, "resp_previous")
+  assert.equal(repaired.client_metadata.thread_id, repaired.prompt_cache_key)
+  assert.equal(body.client_metadata.session_id, "session-a")
+  assert.equal(body.input[1].id, "msg_old")
+})
+
 test("fills a stable cache key from a top-level session or thread ID on resume", () => {
   for (const identity of [{ session_id: "session-a" }, { thread_id: "thread-b" }]) {
     const body = { ...identity, client_metadata: { session_id: " ", thread_id: 42 }, previous_response_id: "resp_previous" }

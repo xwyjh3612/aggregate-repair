@@ -106,11 +106,11 @@ function rotateSession(value, ctx, options, keepSession = false) {
     value.prompt_cache_key = next
     changed = true
   }
-  if (metadata) {
-    if (metadata.session_id !== undefined || metadata.thread_id !== undefined) {
-      if (metadata.session_id !== next) { metadata.session_id = next; changed = true }
-      if (metadata.thread_id !== undefined && metadata.thread_id !== next) { metadata.thread_id = next; changed = true }
-    }
+  if (metadata && (metadata.session_id !== undefined || metadata.thread_id !== undefined)
+      && (metadata.session_id !== next || (metadata.thread_id !== undefined && metadata.thread_id !== next))) {
+    value.client_metadata = { ...metadata, session_id: next }
+    if (metadata.thread_id !== undefined) value.client_metadata.thread_id = next
+    changed = true
   }
   if (value.session_id !== undefined && value.session_id !== next) {
     value.session_id = next
@@ -121,61 +121,44 @@ function rotateSession(value, ctx, options, keepSession = false) {
 
 function repair(body, options, ctx) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return undefined
-  let value
-  try {
-    value = JSON.parse(JSON.stringify(body))
-  } catch {
-    return undefined
-  }
-
-  const hasPrevious = Object.hasOwn(value, "previous_response_id")
-    && value.previous_response_id !== undefined
-    && value.previous_response_id !== null
-    && value.previous_response_id !== ""
-  const hasConversation = Object.hasOwn(value, "conversation")
-    && value.conversation !== undefined
-    && value.conversation !== null
-    && value.conversation !== ""
-  const fullHistory = looksLikeFullHistory(value.input)
-  const references = Array.isArray(value.input)
-    ? value.input.filter((item) => item && typeof item === "object" && !Array.isArray(item) && item.type === "item_reference")
-    : []
-
-  const keepReferences = options.mode === "safe" && references.length > 0 && !options.dropItemReferences
+  const value = { ...body }
+  const input = Array.isArray(body.input) ? body.input : null
+  const keepReferences = options.mode === "safe" && !options.dropItemReferences
+    && input?.some((item) => item && typeof item === "object" && !Array.isArray(item) && item.type === "item_reference")
   let changed = rotateSession(value, ctx, options, keepReferences)
   if (keepReferences) return changed ? value : undefined
 
-  const canStripPointer = options.mode === "aggressive" || fullHistory
-  if (hasPrevious && options.stripPreviousResponseId && canStripPointer) {
-    delete value.previous_response_id
+  const stripPrevious = options.stripPreviousResponseId && value.previous_response_id != null && value.previous_response_id !== ""
+  const stripConversation = options.stripConversation && value.conversation != null && value.conversation !== ""
+  if ((stripPrevious || stripConversation) && (options.mode === "aggressive" || looksLikeFullHistory(input))) {
+    if (stripPrevious) delete value.previous_response_id
+    if (stripConversation) delete value.conversation
     changed = true
   }
-  if (hasConversation && options.stripConversation && canStripPointer) {
-    delete value.conversation
-    changed = true
-  }
-  if (Array.isArray(value.input)) {
-    const kept = []
-    for (const item of value.input) {
-      if (!item || typeof item !== "object" || Array.isArray(item)) {
-        kept.push(item)
-        continue
-      }
-      if (item.type === "item_reference") {
-        if (options.dropItemReferences) {
-          changed = true
+  if (input) {
+    let kept
+    for (let index = 0; index < input.length; index += 1) {
+      const item = input[index]
+      if (item && typeof item === "object" && !Array.isArray(item)) {
+        if (item.type === "item_reference") {
+          if (options.dropItemReferences) {
+            kept ??= input.slice(0, index)
+            continue
+          }
+        } else if (Object.hasOwn(item, "id")) {
+          kept ??= input.slice(0, index)
+          const cleaned = { ...item }
+          delete cleaned.id
+          kept.push(cleaned)
           continue
         }
-        kept.push(item)
-        continue
       }
-      if (Object.hasOwn(item, "id")) {
-        delete item.id
-        changed = true
-      }
-      kept.push(item)
+      if (kept) kept.push(item)
     }
-    value.input = kept
+    if (kept) {
+      value.input = kept
+      changed = true
+    }
   }
   return changed ? value : undefined
 }
