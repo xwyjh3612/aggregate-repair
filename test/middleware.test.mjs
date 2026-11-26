@@ -84,6 +84,50 @@ test("rotates the upstream session id when channel or model changes", () => {
   assert.equal(second.client_metadata.session_id, second.prompt_cache_key)
 })
 
+const resumeContext = {
+  protocol: "responses",
+  model: "responses-model",
+  provider: { id: "resume-relay", model: "responses-model" },
+}
+
+test("fills a stable cache key from a top-level session or thread ID on resume", () => {
+  for (const identity of [{ session_id: "session-a" }, { thread_id: "thread-b" }]) {
+    const body = { ...identity, client_metadata: { session_id: " ", thread_id: 42 }, previous_response_id: "resp_previous" }
+    const first = onProvider(body, resumeContext)
+    const second = onProvider({ ...body, input: "a different turn" }, resumeContext)
+    assert.match(first.prompt_cache_key, /^mgr-/)
+    assert.equal(first.prompt_cache_key, second.prompt_cache_key)
+    assert.equal(first.previous_response_id, body.previous_response_id)
+    assert.equal(body.prompt_cache_key, undefined)
+  }
+})
+
+test("restores a missing cache key from an already scoped session ID", () => {
+  const first = onProvider({ client_metadata: { session_id: "session-a" } }, resumeContext)
+  const restored = onProvider({ client_metadata: first.client_metadata }, resumeContext)
+  assert.deepEqual(restored, first)
+  assert.equal(onProvider(restored, resumeContext), undefined)
+})
+
+test("fills a missing cache key without dropping references or rotating their session", () => {
+  const body = {
+    client_metadata: { thread_id: "thread-a" },
+    previous_response_id: "resp_previous",
+    input: [{ type: "message", id: "msg_1" }, { type: "item_reference", id: "msg_ref" }],
+  }
+  const repaired = onProvider(body, resumeContext)
+  assert.deepEqual(repaired, { ...body, prompt_cache_key: "thread-a" })
+  assert.equal(onProvider(repaired, resumeContext), undefined)
+})
+
+test("fills a blank cache key without rotating when rotation is disabled", () => {
+  const ctx = { ...resumeContext, options: { middleware: { rotateSessionOnChange: false } } }
+  const body = { session_id: "session-a", prompt_cache_key: " " }
+  assert.deepEqual(onProvider(body, ctx), { ...body, prompt_cache_key: "session-a" })
+  assert.equal(onProvider({ ...body, prompt_cache_key: "client-key" }, ctx), undefined)
+  assert.equal(onProvider({ input: "No session identifier" }, ctx), undefined)
+})
+
 test("leaves other channels and protocols untouched", () => {
   const body = payload()
   assert.equal(onProvider(body, {

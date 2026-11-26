@@ -82,13 +82,24 @@ function sessionScope(ctx) {
   return [ctx?.provider?.id, ctx?.provider?.account, ctx?.provider?.model, ctx?.model].join("\0")
 }
 
-function rotateSession(value, ctx, options) {
-  if (!options.rotateSessionOnChange) return false
+function usableSessionId(value) {
+  return typeof value === "string" && value.trim() !== ""
+}
+
+function fillCacheKey(value, original) {
+  if (usableSessionId(value.prompt_cache_key) || !usableSessionId(original)) return false
+  value.prompt_cache_key = original
+  return true
+}
+
+function rotateSession(value, ctx, options, keepSession = false) {
   const metadata = value.client_metadata && typeof value.client_metadata === "object" ? value.client_metadata : null
-  const original = metadata?.session_id || metadata?.thread_id || value.prompt_cache_key
-  if (typeof original !== "string" || !original.trim()) return false
+  const original = [metadata?.session_id, metadata?.thread_id, value.prompt_cache_key, value.session_id, value.thread_id]
+    .find(usableSessionId)
+  if (original === undefined) return false
+  if (!options.rotateSessionOnChange || keepSession) return fillCacheKey(value, original)
   const prefix = "mgr-" + hash32(sessionScope(ctx))
-  if (original.startsWith(prefix + "-")) return false
+  if (original.startsWith(prefix + "-")) return fillCacheKey(value, original)
   const next = prefix + "-" + hash32(original + "\0" + sessionScope(ctx))
   let changed = false
   if (value.prompt_cache_key !== next) {
@@ -130,9 +141,10 @@ function repair(body, options, ctx) {
     ? value.input.filter((item) => item && typeof item === "object" && !Array.isArray(item) && item.type === "item_reference")
     : []
 
-  if (options.mode === "safe" && references.length && !options.dropItemReferences) return undefined
+  const keepReferences = options.mode === "safe" && references.length > 0 && !options.dropItemReferences
+  let changed = rotateSession(value, ctx, options, keepReferences)
+  if (keepReferences) return changed ? value : undefined
 
-  let changed = rotateSession(value, ctx, options)
   const canStripPointer = options.mode === "aggressive" || fullHistory
   if (hasPrevious && options.stripPreviousResponseId && canStripPointer) {
     delete value.previous_response_id
